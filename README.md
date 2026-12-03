@@ -167,7 +167,8 @@ MikroTik commands, for a server at `192.0.2.1`, a router at `192.0.2.10`, and a 
 :if ([:len [/certificate find name=api-ssl-ca]] = 0) do={/certificate add name=api-ssl-ca common-name=api-ssl-ca key-usage=key-cert-sign,crl-sign days-valid=3650; /certificate sign api-ssl-ca; :delay 5}
 :if ([:len [/certificate find name=api-ssl]] > 0 && [:len [/certificate find name=api-ssl ca=api-ssl-ca]] = 0) do={/certificate remove [find name=api-ssl]}
 :if ([:len [/certificate find name=api-ssl]] = 0) do={/certificate add name=api-ssl common-name=192.0.2.10 days-valid=3650; /certificate sign api-ssl ca=api-ssl-ca; :delay 5}
-/ip service set api-ssl certificate=api-ssl address=192.0.2.1/32 disabled=no
+/ip service set api-ssl certificate=api-ssl disabled=no
+:do { /ip service set api-ssl available-from=192.0.2.1/32 } on-error={ /ip service set api-ssl address=192.0.2.1/32 }
 # Uncomment the next line if the input chain ends with a drop rule.
 # /ip firewall filter add chain=input protocol=tcp dst-port=8729 src-address=192.0.2.1 action=accept place-before=0 comment="Easy Radius API-SSL"
 ```

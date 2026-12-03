@@ -27,10 +27,12 @@ def mikrotik_commands(server: str, secret: str, router_ip: str) -> str:
     The first line adds this server. The second updates an entry that is
     already there. src-address is the router IP stored in Easy Radius.
     The later lines create an API-SSL certificate for that same router IP
-    and allow only this server on port 8729. Each condition is one line, so
-    a RouterOS terminal does not join '}' with the next command. A signed
-    api-ssl certificate is left alone. One that exists but was not signed
-    by api-ssl-ca is removed and created again.
+    and allow only this server on port 8729. RouterOS 7 calls that list
+    available-from; older RouterOS calls it address. The script tries the
+    new name and sets address if the router rejects it. Each condition is
+    one line, so a RouterOS terminal does not join '}' with the next command.
+    A signed api-ssl certificate is left alone. One that exists but was not
+    signed by api-ssl-ca is removed and created again.
     """
     hidden = _ros_word(secret)
     server_word = _ros_word(server)
@@ -51,7 +53,9 @@ def mikrotik_commands(server: str, secret: str, router_ip: str) -> str:
         ":if ([:len [/certificate find name=api-ssl]] = 0) do={"
         f"/certificate add name=api-ssl common-name={router_word} days-valid=3650; "
         "/certificate sign api-ssl ca=api-ssl-ca; :delay 5}\n"
-        f"/ip service set api-ssl certificate=api-ssl address={server_cidr} disabled=no\n"
+        f"/ip service set api-ssl certificate=api-ssl disabled=no\n"
+        f":do {{ /ip service set api-ssl available-from={server_cidr} }} "
+        f"on-error={{ /ip service set api-ssl address={server_cidr} }}\n"
         "# Uncomment the next line if the input chain ends with a drop rule.\n"
         "# /ip firewall filter add chain=input protocol=tcp dst-port=8729 "
         f'src-address={server_word} action=accept place-before=0 comment="Easy Radius API-SSL"\n'

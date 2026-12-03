@@ -385,6 +385,67 @@ def new_run_id(data_dir: Path) -> str:
     return run_id
 
 
+def _service_address_field(rows: list) -> str | None:
+    """The /ip/service restriction field this router returned, if any row names it.
+
+    RouterOS 7 reports available-from. Older builds report address. An empty
+    value is still reported under that name, so the key is enough.
+    """
+    saw_address = False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if "available-from" in row:
+            return "available-from"
+        if "address" in row:
+            saw_address = True
+    if saw_address:
+        return "address"
+    return None
+
+
+def _align_service_address(
+    path: str, rows: list, desired: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str] | None]:
+    """Point a service address write at the field this router uses.
+
+    The returned fallback is the same values with available-from swapped back
+    to address. It is only set when the print omitted both names, so the
+    caller can try available-from and write address if the router rejects it.
+    """
+    if path != "/ip/service":
+        return desired, None
+    has_new = "available-from" in desired
+    has_old = "address" in desired
+    if has_new == has_old:
+        return desired, None
+    source = "available-from" if has_new else "address"
+    reported = _service_address_field(rows)
+    target = reported or "available-from"
+    if target == source:
+        aligned = desired
+    else:
+        aligned = {key: value for key, value in desired.items() if key != source}
+        aligned[target] = desired[source]
+    if reported is not None:
+        return aligned, None
+    fallback = {key: value for key, value in aligned.items() if key != "available-from"}
+    fallback["address"] = aligned["available-from"]
+    return aligned, fallback
+
+
+def _unknown_parameter(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return "unknown parameter" in text or "unknown property" in text
+
+
+def _commit(session, path: str, where: dict[str, str], changes: dict[str, str]) -> None:
+    if where and hasattr(session, "set_matching"):
+        session.set_matching(path, where, changes)
+    else:
+        session.set(path, changes)
+
+
 def _apply_one(session, template: Template, variables: dict[str, str], dry_run: bool, data_dir: Path, run_id: str, router: dict) -> dict:
     output: list[str] = []
     changed = False
@@ -442,9 +503,10 @@ def _apply_one(session, template: Template, variables: dict[str, str], dry_run: 
                     session.remove(step.path, where)
             continue
         if where and hasattr(session, "rows"):
+            rows = list(session.rows(step.path))
             matched = [
                 row
-                for row in session.rows(step.path)
+                for row in rows
                 if all(same_value(row.get(key), value) for key, value in where.items())
             ]
             if not matched:
@@ -453,16 +515,26 @@ def _apply_one(session, template: Template, variables: dict[str, str], dry_run: 
             current = {str(key): str(value) for key, value in matched[0].items() if key != ".id"}
         else:
             current = session.get(step.path)
+            if step.path == "/ip/service" and hasattr(session, "rows"):
+                rows = list(session.rows(step.path))
+            else:
+                rows = [current] if isinstance(current, dict) else []
+        desired, fallback = _align_service_address(step.path, rows, desired)
         changes = plan_changes(current, desired)
         label = step.path if not where else f"{step.path} {where}"
         output.append(render_diff(label, current, changes))
         if changes:
             changed = True
             if not dry_run:
-                if where and hasattr(session, "set_matching"):
-                    session.set_matching(step.path, where, changes)
-                else:
-                    session.set(step.path, changes)
+                try:
+                    _commit(session, step.path, where, changes)
+                except Exception as exc:
+                    if fallback is None or not _unknown_parameter(exc):
+                        raise
+                    changes = plan_changes(current, fallback)
+                    output[-1] = render_diff(label, current, changes)
+                    if changes:
+                        _commit(session, step.path, where, changes)
     status = "changed" if changed else "ok"
     if dry_run and changed:
         output.append("Dry run: nothing was written.")

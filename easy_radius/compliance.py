@@ -27,11 +27,19 @@ def _port(row: dict | None) -> str:
 
 
 def _address_list(row: dict | None) -> list[str]:
+    """Hosts allowed to reach a service, or an SNMP community.
+
+    RouterOS 7 names the service list available-from. Older RouterOS uses
+    address, and SNMP communities use addresses. An empty value is unrestricted.
+    """
     if not row:
         return []
-    raw = row.get("addresses")
-    if raw is None or str(raw).strip() == "":
-        raw = row.get("address") or ""
+    if "available-from" in row:
+        raw = row.get("available-from") or ""
+    else:
+        raw = row.get("addresses")
+        if raw is None or str(raw).strip() == "":
+            raw = row.get("address") or ""
     return [part.strip() for part in str(raw).split(",") if part.strip()]
 
 
@@ -221,5 +229,7 @@ def fix_template(server_address: str) -> Template:
         Step("/user", {"disabled": "yes"}, {"name": "admin"}),
     ]
     if server_address:
+        # The step names the older field. Applying it writes available-from
+        # when /ip/service on that router reports the new name.
         steps.append(Step("/ip/service", {"address": f"{server_address}/32", "disabled": "no"}, {"name": "api-ssl"}))
     return Template(name="Compliance fix", variables={}, steps=steps)

@@ -95,7 +95,7 @@ These lines are what you paste on the router. They stay hidden until you click, 
    - `/radius add address=<this server> secret=<that router's secret> service=login src-address=<router IP> timeout=3s`
    - `/radius set [find address=<this server>] src-address=<router IP> secret=<that router's secret>`
    - `/user aaa set use-radius=yes`
-   - Lines that create a local CA named `api-ssl-ca` and a certificate named `api-ssl` whose common name is the router IP, then set `/ip service` `api-ssl` to that certificate and to `<this server>/32`.
+   - Lines that create a local CA named `api-ssl-ca` and a certificate named `api-ssl` whose common name is the router IP, then set `/ip service` `api-ssl` to that certificate and to `<this server>/32`. RouterOS 7 names that list `available-from`. The script tries that name and uses `address` if the router rejects it.
 4. Paste the first line on a router that does not yet have this server. Paste the second if `/radius` already lists it. Paste the third so logins use RADIUS. Paste the certificate lines as well. Each condition is one line, so the terminal does not join a closing brace with the next command. They skip `api-ssl-ca` when that name already exists. If `api-ssl` exists but was not signed by that CA, it is removed and created again. A signed `api-ssl` is left alone. They do not change the plaintext API, FTP, or SNMP.
 5. A firewall line for TCP port 8729 is included as a comment. Uncomment it if the input chain ends with a drop rule. Otherwise leave it commented.
 6. Click **Hide MikroTik config** when you are finished.
@@ -331,7 +331,7 @@ Automation logs into the routers you already keep in Easy Radius and sets a shor
 On each MikroTik, before you run a task:
 
 1. Turn on API-SSL: `/ip service enable api-ssl`
-2. Let only this Easy Radius server in: `/ip service set api-ssl address=<this server>/32`
+2. Let only this Easy Radius server in. RouterOS 7 names that list `available-from`; older RouterOS names it `address`: `:do { /ip service set api-ssl available-from=<this server>/32 } on-error={ /ip service set api-ssl address=<this server>/32 }`
 3. API-SSL listens on port **8729**. If that port does not answer, Easy Radius tries the plaintext API on port **8728**. Prefer 8729. The router's certificate is usually self-signed, and Easy Radius accepts that.
 4. The router must already send logins to this RADIUS server (the lines under **Copy MikroTik config**, including `use-radius=yes`).
 5. SSH is not required for a task. `/export` is read over the API.

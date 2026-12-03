@@ -539,3 +539,67 @@ def test_routeros_commands_are_checked_and_run_like_yaml(tmp_path):
     )
     assert "changed" in ran_page.get_data(as_text=True)
     assert ("set", "/ip/dns", {"servers": "192.0.2.53"}) in fakes["192.0.2.10"].events
+
+
+def test_available_from_is_known_and_service_writes_follow_the_router(tmp_path):
+    from easy_radius.automation import _align_service_address, _apply_one
+    from easy_radius.routeros_cli import parse_commands
+
+    commands, warnings = parse_commands("/ip service set api-ssl available-from=192.0.2.1/32 disabled=no\n")
+    assert warnings == []
+    assert commands[0].where == {"name": "api-ssl"}
+    assert commands[0].values["available-from"] == "192.0.2.1/32"
+
+    newer, fallback = _align_service_address(
+        "/ip/service",
+        [{"name": "ftp", "available-from": "10.1.0.45/32"}, {"name": "api-ssl", "disabled": "no"}],
+        {"address": "192.0.2.1/32", "disabled": "no"},
+    )
+    assert newer["available-from"] == "192.0.2.1/32"
+    assert "address" not in newer
+    assert fallback is None
+    older, fallback = _align_service_address(
+        "/ip/service",
+        [{"name": "api-ssl", "address": ""}],
+        {"available-from": "192.0.2.1/32"},
+    )
+    assert older == {"address": "192.0.2.1/32"}
+    assert fallback is None
+    guessed, fallback = _align_service_address("/ip/service", [{"name": "api-ssl"}], {"address": "192.0.2.1/32"})
+    assert guessed == {"available-from": "192.0.2.1/32"}
+    assert fallback == {"address": "192.0.2.1/32"}
+    untouched, fallback = _align_service_address("/ip/dns", [], {"servers": "192.0.2.53"})
+    assert untouched == {"servers": "192.0.2.53"}
+    assert fallback is None
+
+    class Session:
+        def __init__(self):
+            self.rows_data = {
+                "/ip/service": [
+                    {"name": "ftp", "disabled": "false", "available-from": "", ".id": "*2"},
+                ]
+            }
+            self.events = []
+
+        def rows(self, path):
+            return [dict(row) for row in self.rows_data.get(path, [])]
+
+        def get(self, path):
+            return {}
+
+        def set_matching(self, path, where, values):
+            self.events.append((path, dict(where), dict(values)))
+            for row in self.rows_data.get(path, []):
+                if all(str(row.get(key)) == value for key, value in where.items()):
+                    row.update(values)
+
+        def export(self):
+            return "# export\n"
+
+    session = Session()
+    template = parse_template("/ip service set ftp address=192.0.2.10/32\n")
+    router = {"id": "r1", "site_name": "ExampleSite", "ip": "192.0.2.10"}
+    ran = _apply_one(session, template, {}, False, tmp_path, "20260101T000000Z", router)
+    assert session.events == [("/ip/service", {"name": "ftp"}, {"available-from": "192.0.2.10/32"})]
+    assert "available-from" in ran["output"]
+    assert ran["status"] == "changed"
