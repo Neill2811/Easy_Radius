@@ -87,7 +87,9 @@ def test_mikrotik_commands_set_src_address_to_the_router_ip():
         ":if ([:len [/certificate find name=api-ssl]] = 0) do={"
         "/certificate add name=api-ssl common-name=192.0.2.10 days-valid=3650; "
         "/certificate sign api-ssl ca=api-ssl-ca; :delay 5}\n"
-        "/ip service set api-ssl certificate=api-ssl address=192.0.2.1/32 disabled=no\n"
+        "/ip service set api-ssl certificate=api-ssl disabled=no\n"
+        ":do { /ip service set api-ssl available-from=192.0.2.1/32 } "
+        "on-error={ /ip service set api-ssl address=192.0.2.1/32 }\n"
         "# Uncomment the next line if the input chain ends with a drop rule.\n"
         "# /ip firewall filter add chain=input protocol=tcp dst-port=8729 "
         'src-address=192.0.2.1 action=accept place-before=0 comment="Easy Radius API-SSL"\n'
@@ -109,6 +111,7 @@ def test_mikrotik_commands_set_src_address_to_the_router_ip():
     assert 'address="2001:db8::1"' in v6
     assert 'src-address="2001:db8::10"' in v6
     assert 'common-name="2001:db8::10"' in v6
+    assert 'available-from="2001:db8::1/128"' in v6
     assert 'address="2001:db8::1/128"' in v6
 
 

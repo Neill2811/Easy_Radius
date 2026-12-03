@@ -20,7 +20,7 @@ KNOWN: dict[str, set[str]] = {
     "/ip/dns": {"servers", "allow-remote-requests"},
     "/system/ntp/client": {"enabled", "servers"},
     "/system/identity": {"name"},
-    "/ip/service": {"name", "address", "disabled", "port"},
+    "/ip/service": {"name", "address", "available-from", "disabled", "port"},
     "/user": {"name", "group", "password", "disabled", "comment"},
     "/user/aaa": {"use-radius"},
     "/snmp": {"enabled", "contact", "location"},

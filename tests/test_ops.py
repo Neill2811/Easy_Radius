@@ -189,6 +189,223 @@ def test_winbox_fails_only_when_enabled_with_no_addresses():
     assert not any(step.where.get("name") == "winbox" for step in fix_template("192.0.2.1").steps)
 
 
+def test_available_from_is_read_before_address_and_empty_is_open():
+    from easy_radius.compliance import _address_list, _ftp, _plaintext_api, _winbox
+
+    assert _address_list({"available-from": "10.1.0.45/32"}) == ["10.1.0.45/32"]
+    assert _address_list({"available-from": "10.1.0.45/32,192.0.2.10/32"}) == [
+        "10.1.0.45/32",
+        "192.0.2.10/32",
+    ]
+    assert _address_list({"address": "192.0.2.10/32"}) == ["192.0.2.10/32"]
+    assert _address_list({"addresses": "198.51.100.5/32"}) == ["198.51.100.5/32"]
+    assert _address_list({"available-from": ""}) == []
+    assert _address_list({"address": ""}) == []
+    assert _address_list({"available-from": "", "address": "192.0.2.10/32"}) == []
+    assert _address_list({"available-from": "0.0.0.0/0"}) == ["0.0.0.0/0"]
+
+    restricted = {"name": "ftp", "port": "21", "disabled": "false", "available-from": "10.1.0.45/32"}
+    assert _ftp(restricted) == (True, "enabled on port 21, restricted to 10.1.0.45/32")
+    assert _winbox({"name": "winbox", "port": "8291", "disabled": "false", "available-from": "10.1.0.45/32"}) == (
+        True,
+        "enabled on port 8291, restricted to 10.1.0.45/32",
+    )
+    assert _plaintext_api({"name": "api", "port": "8728", "disabled": "no", "available-from": "10.1.0.45/32"}) == (
+        True,
+        "enabled on port 8728, restricted to 10.1.0.45/32",
+    )
+    assert _ftp({"name": "ftp", "port": "21", "disabled": "false", "address": "192.0.2.10/32"}) == (
+        True,
+        "enabled on port 21, restricted to 192.0.2.10/32",
+    )
+    assert _winbox({"name": "winbox", "port": "8291", "disabled": "false", "available-from": ""}) == (
+        False,
+        "enabled on port 8291, open to any address",
+    )
+    assert _ftp({"name": "ftp", "port": "21", "disabled": "false", "available-from": ""}) == (
+        False,
+        "enabled on port 21, open to any address",
+    )
+    assert _plaintext_api({"name": "api", "port": "8728", "disabled": "false", "available-from": "0.0.0.0/0"}) == (
+        False,
+        "enabled on port 8728, open to any address",
+    )
+
+    class Router:
+        def rows(self, path):
+            if path == "/ip/service":
+                return [
+                    {"name": "telnet", "port": "23", "disabled": "true", "available-from": ""},
+                    {"name": "ftp", "port": "21", "disabled": "false", "available-from": "10.1.0.45/32"},
+                    {"name": "ssh", "port": "22", "disabled": "false", "available-from": "10.1.0.45/32"},
+                    {"name": "winbox", "port": "8291", "disabled": "false", "available-from": "10.1.0.45/32"},
+                    {"name": "www", "port": "80", "disabled": "true", "available-from": ""},
+                    {"name": "www-ssl", "port": "443", "disabled": "true", "available-from": ""},
+                    {"name": "api", "port": "8728", "disabled": "false", "available-from": "10.1.0.45/32"},
+                    {"name": "api-ssl", "port": "8729", "disabled": "false", "available-from": "10.1.0.45/32"},
+                ]
+            if path == "/user":
+                return [{"name": "admin", "disabled": "yes"}]
+            return []
+
+        def get(self, path):
+            if path == "/system/ntp/client":
+                return {"enabled": "false", "servers": ""}
+            if path == "/user/aaa":
+                return {"use-radius": "no"}
+            if path == "/snmp":
+                return {"enabled": "no"}
+            return {}
+
+    checks = evaluate(Router())
+    by_id = {check["id"]: check for check in checks}
+    assert by_id["ftp"]["passed"] is True
+    assert by_id["ftp"]["detail"] == "enabled on port 21, restricted to 10.1.0.45/32"
+    assert by_id["ssh"]["passed"] is True
+    assert by_id["ssh"]["detail"] == "enabled on port 22, restricted to 10.1.0.45/32"
+    assert by_id["winbox"]["passed"] is True
+    assert by_id["api"]["passed"] is True
+    assert by_id["api"]["detail"] == "enabled on port 8728, restricted to 10.1.0.45/32"
+    assert by_id["api-ssl"]["passed"] is True
+    assert by_id["api-ssl"]["detail"] == "enabled on port 8729, restricted to 10.1.0.45/32"
+    assert "open to any address" not in by_id["winbox"]["detail"]
+
+
+def test_compliance_fix_writes_the_service_field_the_router_reports(tmp_path):
+    from easy_radius.automation import _apply_one
+
+    template = fix_template("192.0.2.1")
+    assert any(step.where.get("name") == "api-ssl" and step.values.get("address") == "192.0.2.1/32" for step in template.steps)
+    assert not any(step.where.get("name") == "ftp" for step in template.steps)
+    router = {"id": "r1", "site_name": "ExampleSite", "ip": "192.0.2.10"}
+
+    class Session:
+        def __init__(self, services, reject_message=None):
+            self.services = [dict(row) for row in services]
+            self.reject_message = reject_message
+            self.events = []
+            self.attempts = []
+            self.users = [{"name": "admin", "disabled": "no", ".id": "*1"}]
+            self.aaa = {"use-radius": "no"}
+
+        def rows(self, path):
+            if path == "/ip/service":
+                return [dict(row) for row in self.services]
+            if path == "/user":
+                return [dict(row) for row in self.users]
+            return []
+
+        def get(self, path):
+            if path == "/user/aaa":
+                return dict(self.aaa)
+            return {}
+
+        def set(self, path, values):
+            self.events.append(("set", path, {}, dict(values)))
+            if path == "/user/aaa":
+                self.aaa.update(values)
+
+        def set_matching(self, path, where, values):
+            self.attempts.append((path, dict(where), dict(values)))
+            if self.reject_message and "available-from" in values:
+                raise RuntimeError(self.reject_message)
+            self.events.append(("set", path, dict(where), dict(values)))
+            target = self.services if path == "/ip/service" else self.users
+            for row in target:
+                if all(str(row.get(key)) == value for key, value in where.items()):
+                    row.update(values)
+
+        def export(self):
+            return "# export\n"
+
+    def written(session, name):
+        return [event for event in session.events if event[2].get("name") == name]
+
+    ros7 = Session(
+        [
+            {"name": "telnet", "disabled": "false", "available-from": "", ".id": "*1"},
+            {"name": "ftp", "disabled": "false", "available-from": "10.1.0.45/32", ".id": "*2"},
+            {"name": "www", "disabled": "false", ".id": "*3"},
+            {"name": "www-ssl", "disabled": "false", ".id": "*4"},
+            {"name": "api-ssl", "disabled": "yes", "available-from": "", ".id": "*9"},
+        ]
+    )
+    first = _apply_one(ros7, template, {}, False, tmp_path, "20260101T000000Z", router)
+    api = written(ros7, "api-ssl")
+    assert api == [("set", "/ip/service", {"name": "api-ssl"}, {"available-from": "192.0.2.1/32", "disabled": "no"})]
+    assert "available-from" in first["output"]
+    assert not written(ros7, "ftp")
+    again = _apply_one(ros7, template, {}, False, tmp_path, "20260101T000001Z", router)
+    assert again["status"] == "ok"
+    assert written(ros7, "api-ssl") == api
+
+    ros6 = Session(
+        [
+            {"name": "telnet", "disabled": "false", "address": "", ".id": "*1"},
+            {"name": "www", "disabled": "true", "address": "", ".id": "*3"},
+            {"name": "www-ssl", "disabled": "true", "address": "", ".id": "*4"},
+            {"name": "api-ssl", "disabled": "true", "address": "", ".id": "*9"},
+        ]
+    )
+    _apply_one(ros6, template, {}, False, tmp_path, "20260101T000002Z", router)
+    api = written(ros6, "api-ssl")
+    assert api[0][3]["address"] == "192.0.2.1/32"
+    assert "available-from" not in api[0][3]
+    assert not written(ros6, "ftp")
+
+    omitted = Session(
+        [
+            {"name": "telnet", "disabled": "true", ".id": "*1"},
+            {"name": "www", "disabled": "true", ".id": "*3"},
+            {"name": "www-ssl", "disabled": "true", ".id": "*4"},
+            {"name": "api-ssl", "disabled": "true", ".id": "*9"},
+        ],
+        reject_message="failure: unknown parameter available-from",
+    )
+    guessed = _apply_one(omitted, template, {}, False, tmp_path, "20260101T000003Z", router)
+    api = written(omitted, "api-ssl")
+    assert api == [("set", "/ip/service", {"name": "api-ssl"}, {"address": "192.0.2.1/32", "disabled": "no"})]
+    assert "available-from" not in guessed["output"]
+    assert "address: (not set) -> 192.0.2.1/32" in guessed["output"]
+    attempted = [item for item in omitted.attempts if item[1].get("name") == "api-ssl"]
+    assert "available-from" in attempted[0][2]
+    assert "address" in attempted[1][2]
+
+    sibling = Session(
+        [
+            {"name": "ftp", "disabled": "false", "address": "192.0.2.10/32", ".id": "*2"},
+            {"name": "telnet", "disabled": "true", ".id": "*1"},
+            {"name": "www", "disabled": "true", ".id": "*3"},
+            {"name": "www-ssl", "disabled": "true", ".id": "*4"},
+            {"name": "api-ssl", "disabled": "true", ".id": "*9"},
+        ],
+        reject_message="failure: unknown parameter available-from",
+    )
+    _apply_one(sibling, template, {}, False, tmp_path, "20260101T000004Z", router)
+    api_attempts = [item for item in sibling.attempts if item[1].get("name") == "api-ssl"]
+    assert api_attempts == [
+        ("/ip/service", {"name": "api-ssl"}, {"address": "192.0.2.1/32", "disabled": "no"})
+    ]
+    assert not written(sibling, "ftp")
+
+    refused = Session(
+        [
+            {"name": "telnet", "disabled": "true", ".id": "*1"},
+            {"name": "www", "disabled": "true", ".id": "*3"},
+            {"name": "www-ssl", "disabled": "true", ".id": "*4"},
+            {"name": "api-ssl", "disabled": "true", ".id": "*9"},
+        ],
+        reject_message="connection reset",
+    )
+    try:
+        _apply_one(refused, template, {}, False, tmp_path, "20260101T000005Z", router)
+    except RuntimeError as exc:
+        assert "connection reset" in str(exc)
+    else:
+        raise AssertionError("a write error was ignored")
+    assert written(refused, "api-ssl") == []
+
+
 def test_snmp_lists_communities_without_secrets_and_fails_public_or_open_write():
     from easy_radius.compliance import _snmp
 
